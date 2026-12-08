@@ -22,7 +22,17 @@ export type OptimisticDependencyFunction<TKey> =
 
 export type Dep<TKey> = Set<AnyEntry> & {
   subscribe: OptimisticWrapOptions<[TKey]>["subscribe"];
+  key: TKey;
+  depsByKey: Map<TKey, Dep<TKey>>;
 } & Unsubscribable;
+
+export function cleanupDep<TKey>(dep: Dep<TKey>) {
+  // An Entry can hold an older Set of a key, so compare with the current one
+  if (dep.size === 0 && dep.depsByKey.get(dep.key) === dep) {
+    dep.depsByKey.delete(dep.key);
+    maybeUnsubscribe(dep);
+  }
+}
 
 export function dep<TKey>(options?: {
   subscribe: Dep<TKey>["subscribe"];
@@ -36,6 +46,8 @@ export function dep<TKey>(options?: {
       let dep = depsByKey.get(key);
       if (!dep) {
         depsByKey.set(key, dep = new Set as Dep<TKey>);
+        dep.key = key;
+        dep.depsByKey = depsByKey;
       }
       parent.dependOn(dep);
       if (typeof subscribe === "function") {
@@ -58,9 +70,14 @@ export function dep<TKey>(options?: {
       // We have to use arrayFromSet(dep).forEach instead of dep.forEach,
       // because modifying a Set while iterating over it can cause elements in
       // the Set to be removed from the Set before they've been iterated over.
-      arrayFromSet(dep).forEach(entry => entry[m]());
+      const entries = arrayFromSet(dep);
+      entries.forEach(entry => entry.setDirty());
       depsByKey.delete(key);
       maybeUnsubscribe(dep);
+      if (m !== "setDirty") {
+        // Last, because these methods can call unsubscribe callbacks
+        entries.forEach(entry => entry[m]());
+      }
     }
   };
 
