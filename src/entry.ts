@@ -1,6 +1,6 @@
 import { parentEntrySlot } from "./context.js";
 import { OptimisticWrapOptions } from "./index.js";
-import { Dep } from "./dep.js";
+import { Dep, cleanupDep } from "./dep.js";
 import { maybeUnsubscribe, arrayFromSet, Unsubscribable } from "./helpers.js";
 
 const emptySetPool: Set<any>[] = [];
@@ -89,7 +89,7 @@ export class Entry<TArgs extends any[], TValue> {
     assert(! this.recomputing, "already recomputing");
     rememberParent(this);
     return mightBeDirty(this)
-      ? reallyRecompute(this, args)
+      ? reallyRecompute(this, args, this.takeDeps())
       : valueGet(this.value);
   }
 
@@ -146,11 +146,17 @@ export class Entry<TArgs extends any[], TValue> {
   }
 
   public forgetDeps() {
+    cleanupDeps(this.takeDeps());
+  }
+
+  private takeDeps() {
     if (this.deps) {
-      arrayFromSet(this.deps).forEach(dep => dep.delete(this));
+      const deps = arrayFromSet(this.deps);
+      deps.forEach(dep => dep.delete(this));
       this.deps.clear();
       emptySetPool.push(this.deps);
       this.deps = null;
+      return deps;
     }
   }
 }
@@ -174,7 +180,11 @@ function rememberParent(child: AnyEntry) {
   }
 }
 
-function reallyRecompute(entry: AnyEntry, args: any[]) {
+function reallyRecompute(
+  entry: AnyEntry,
+  args: any[],
+  oldDeps: Dep<any>[] | undefined,
+) {
   forgetChildren(entry);
 
   // Set entry as the parent entry while calling recomputeNewValue(entry).
@@ -185,6 +195,9 @@ function reallyRecompute(entry: AnyEntry, args: any[]) {
     // (re)subscribe, then this Entry is no longer explicitly dirty.
     setClean(entry);
   }
+
+  // After the recomputation, so that keys the entry reads again keep their Sets
+  cleanupDeps(oldDeps);
 
   return valueGet(entry.value);
 }
@@ -343,6 +356,12 @@ function forgetChildren(parent: AnyEntry) {
   // After we forget all our children, this.dirtyChildren must be empty
   // and therefore must have been reset to null.
   assert(parent.dirtyChildren === null);
+}
+
+function cleanupDeps(deps: Dep<any>[] | undefined) {
+  if (deps) {
+    deps.forEach(dep => cleanupDep(dep));
+  }
 }
 
 function forgetChild(parent: AnyEntry, child: AnyEntry) {
